@@ -7,6 +7,8 @@ This repository is licensed under the Apache License 2.0 (`LICENSE`).
 `overlay/` and `patches/` contain modified and new files derived from [vLLM](https://github.com/vllm-project/vllm) (Apache-2.0, copyright the vLLM contributors), targeting vLLM `0.1.dev25855+g7cb5dae22` (`vllm/vllm-openai:inkling-2-mini`, manifest digest `sha256:c2dc759f5984f69c1e2418c6af7c26eb756f5ed2a8934c768ae1253645d1449e` / ARM64 `sha256:ecdf0ccc663d86332459f5a50a38c30861a5079bc3924aa08fdc657ef10dd648`):
 
 - `overlay/eagle3_utils.py` (`patches/v1_worker_gpu_spec_decode_eagle_eagle3_utils.py.diff`): **modified**. Preserves Inkling-2-Mini's 0-indexed layer-visit `target_layer_ids` (`[5, 23, 41, 48]`) instead of applying DFlash's `+1` shift.
+- `overlay/moe_sm120.py`: **modified**. Adds native Blackwell MXFP8 block-scaled MMA (`tl.dot_scaled(..., "e4m3")`) for layers 20–23 (`INKLING2_MXFP8_NATIVE`).
+- `overlay/attention.py`, `overlay/loop.py`, `overlay/default_model_state.py`: **modified**. Adds lossless visit-47 K/V-only fast path on intermediate prefill chunks strictly before DFlash2's sliding window (`INKLING2_TRIM_LAST_VISIT`), inspired by [MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) (Apache-2.0, patch `0020` P1(b)).
 
 ## sxuff/inkling-2-mini-spark
 
@@ -15,7 +17,7 @@ The files in `overlay/sxuff/` and `patches/inkling2-gb10-dflash2.patch` / `patch
 - `overlay/sxuff/qwen3_dflash2.py`: draft-only INT4/INT8/NVFP4 weight copies (`DFLASH2_HEAD_QUANT`, `DFLASH2_BODY_QUANT`), fused convolution + residual + RMSNorm (`DFLASH2_FUSED_OPS`), fused Triton selector softcap (`POST_SOFTCAP`), target `embed_norm`.
 - `overlay/sxuff/dflash_speculator.py`: skips expired sliding-window context K/V rows during long prefills (`DFLASH2_SKIP_EXPIRED_CTX`).
 - `overlay/sxuff/dflash_utils.py`: shares target `embed_norm` and invokes `prepare_draft_quant()` after weight load.
-- `overlay/sxuff/gemv.py`: width-tuned bit-identical SM12x BF16 GEMV tile table (`INKLING2_GEMV_TILE`).
+- `overlay/sxuff/gemv.py`: width-tuned bit-identical SM12x BF16 GEMV tile table (`INKLING2_GEMV_TILE`), extended to `M <= 32` for wide projections `N >= 4096` (`INKLING2_GEMV_WIDE_M32`).
 - `overlay/sxuff/gemv_q4.py` & `overlay/sxuff/gemv_q8.py`: Triton low-M INT4/INT8 draft-only GEMV kernels registered as custom torch ops for CUDA graph capture.
 - `overlay/sxuff/dspark.py`: optional INT8 draft-only weights for the bundled DSpark fallback mode (`--dspark`).
 

@@ -6,9 +6,11 @@ Serves the **official [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co
 
 ## Highlights
 
-- **Lossless DFlash 2 draft acceleration:** Draft-only INT4 (group-128) LM head + INT8 draft body Triton GEMVs, fused DFlash 2 conv+residual+RMSNorm, fused Triton selector softcap, and expired sliding-window context K/V skipping (from [`sxuff/inkling-2-mini-spark`](https://github.com/sxuff/inkling-2-mini-spark)). Target weights are untouched—greedy outputs are byte-identical and sampled rejection is exact.
+- **Lossless DFlash 2 draft acceleration:** Draft-only NVFP4 (block-16) LM head + hybrid (INT8 attention / NVFP4 MLP) draft body, fused DFlash 2 conv+residual+RMSNorm, fused Triton selector softcap, and expired sliding-window context K/V skipping (from [`sxuff/inkling-2-mini-spark`](https://github.com/sxuff/inkling-2-mini-spark)). Target weights are untouched—greedy outputs are byte-identical and sampled rejection is exact.
+- **Native Blackwell MXFP8 MoE (`overlay/moe_sm120.py`):** Replaces software BF16 dequantization on MXFP8 layers 20–23 with Blackwell's native `tl.dot_scaled(..., "e4m3")` block-scaled tensor-core MMA (`INKLING2_MXFP8_NATIVE=1`), giving ~2.9× faster MXFP8 prefill and ~5% faster MXFP8 decode at `cos = 1.000000`.
+- **Lossless last-visit prefill trimming (`overlay/loop.py`, `overlay/attention.py`, `overlay/default_model_state.py`):** Inspired by [`MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold`](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) P1(b); on intermediate prefill chunks strictly before DFlash2's 2,048-token sliding window (+16-token conv margin), visit 47 runs K/V projection + cache write only and skips unread Q/attention/MoE/final-norm (`INKLING2_TRIM_LAST_VISIT=1`).
 - **Correct Inkling 2 Mini auxiliary layer indexing (`overlay/eagle3_utils.py`):** Fixes stock vLLM's off-by-one `+1` shift on DFlash `target_layer_ids` (`[5, 23, 41, 48]` instead of `(6, 24, 42, 49)`), improving draft acceptance rate.
-- **Bit-identical SM12x BF16 GEMV tiles:** Output-width-tuned tiles (`32×512` LM head, `16×512` `N≥4096`, `16×256` `N≤1024`) speed up target low-M projections without changing outputs.
+- **Bit-identical SM12x BF16 GEMV tiles (`overlay/sxuff/gemv.py`):** Output-width-tuned tiles (`32×512` LM head, `16×512` `N≥4096`, `16×256` `N≤1024`) extended to `M≤32` for wide projections (`N≥4096`, `INKLING2_GEMV_WIDE_M32=1`) to avoid cuBLAS slowdowns at `C=3–4` without changing outputs.
 - **Probabilistic drafting + native BF16 KV cache:** Uses `"draft_sample_method": "probabilistic"` (matching Inkling 2 Mini's default `temperature: 1.0`) and native BF16 KV cache for both target and drafter (~724K–730K KV tokens / **2.76× full 262K context per Spark**; `--fp8-kv` available if you want ~935K KV tokens/node).
 - **4× faster warm restarts:** `--safetensors-load-strategy eager` + persistent host compile caches (`~/.cache/inkling2-mini-vllm`) cut warm engine init from ~184 s to ~46 s.
 - **1× Spark out of the box, 2× Spark DP=2 with one env var:** Set `WORKER_HOST=<second-spark-ip>` to launch independent TP=1 instances on both Sparks behind a lightweight prefix-cache-aware router (`router/router.py`).
@@ -128,8 +130,11 @@ python3 bench_ab.py --url http://127.0.0.1:8000 --label my-run
 | `WORKER_BACKEND_HOST` | `$WORKER_HOST` | Override worker IP used by the router (e.g. direct QSFP link IP) |
 | `PORT` / `BACKEND_PORT` | `8000` / `8001` | Public endpoint port and internal DP=2 vLLM backend port |
 | `UTIL` / `MAX_LEN` | `0.80` / `262144` | `--gpu-memory-utilization` and `--max-model-len` |
-| `DFLASH2_HEAD_QUANT` | `int4_g128` | Draft LM head quant: `off`, `int8`, `int4_g64`, `int4_g128`, `nvfp4` |
-| `DFLASH2_BODY_QUANT` | `int8` | Draft body quant: `off`, `int8`, `int4_g64`, `int4_g128`, `nvfp4`, `hybrid` |
+| `DFLASH2_HEAD_QUANT` | `nvfp4` | Draft LM head quant: `off`, `int8`, `int4_g64`, `int4_g128`, `nvfp4` |
+| `DFLASH2_BODY_QUANT` | `hybrid` | Draft body quant: `off`, `int8`, `int4_g64`, `int4_g128`, `nvfp4`, `hybrid` |
+| `INKLING2_MXFP8_NATIVE` | `1` | Native Blackwell `tl.dot_scaled("e4m3")` for MXFP8 layers 20–23 (`0` = stock software dequant) |
+| `INKLING2_GEMV_WIDE_M32` | `1` | Extend bit-identical SM12x BF16 GEMV to `M≤32` for `N≥4096` (`0` = `M≤16`) |
+| `INKLING2_TRIM_LAST_VISIT` | `1` | Lossless visit-47 KV-only fast path on intermediate prefill chunks (`0` = off) |
 | `IMAGE` | `vllm/vllm-openai:inkling-2-mini` | Tested against `vllm 0.1.dev25855+g7cb5dae22` (`sha256:c2dc759f5984f69c1e2418c6af7c26eb756f5ed2a8934c768ae1253645d1449e`) |
 
 ## Prefix-Cache-Aware Router (DP=2)

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-# Modified for the inkling-2-mini-gb10 recipe (2026-11-27): bit-identical SM12x tiles
-# (32x512 for lm_head, 16x512 for N>=4096, 16x256 for N<=1024, 32x256 otherwise).
+# Modified for the inkling-2-mini-gb10 recipe (2026-11-28): bit-identical SM12x tiles
+# (32x512 for lm_head, 16x512 for N>=4096, 16x256 for N<=1024, 32x256 otherwise;
+# extended to M<=32 for wide projections N>=4096 to avoid cuBLAS slowdown at C=3..4).
 """Low-M BF16 tensor-core projections for SM120/SM121."""
 
 import os
@@ -12,6 +13,7 @@ from vllm.platforms import current_platform
 from vllm.triton_utils import tl, triton
 
 MAX_M = 16
+MAX_M_WIDE = 32 if os.environ.get("INKLING2_GEMV_WIDE_M32", "1") != "0" else 16
 _BN, _BK = 32, 256
 _WIDE_N = 4096 if os.environ.get("INKLING2_GEMV_TILE", "1") != "0" else 1 << 62
 
@@ -69,19 +71,26 @@ def sm12x_bf16_gemv(
     lead = x.shape[:-1]
     x2 = x.reshape(-1, x.shape[-1])
     m, k = x2.shape
-    assert m <= MAX_M
     n = weight.shape[0]
+    max_m = MAX_M_WIDE if n >= _WIDE_N else MAX_M
+    assert m <= max_m
     if out is None:
         out = torch.empty((m, n), device=x.device, dtype=out_dtype or x.dtype)
     if m:
-        if n >= 65536 and _WIDE_N <= 65536:
-            bn, bk, stages = 32, 512, 3
+        if m > 16:
+            mp = 32
+            if m <= 24:
+                bn, bk, stages, warps = 32, 256, 3, 4
+            else:
+                bn, bk, stages, warps = 64, 256, 3, 8
+        elif n >= 65536 and _WIDE_N <= 65536:
+            mp, bn, bk, stages, warps = 16, 32, 512, 3, 4
         elif n >= _WIDE_N:
-            bn, bk, stages = 16, 512, 3
+            mp, bn, bk, stages, warps = 16, 16, 512, 3, 4
         elif n <= 1024 and _WIDE_N <= 4096:
-            bn, bk, stages = 16, 256, 2
+            mp, bn, bk, stages, warps = 16, 16, 256, 2, 4
         else:
-            bn, bk, stages = _BN, _BK, 2 if _WIDE_N <= 4096 else 3
+            mp, bn, bk, stages, warps = 16, _BN, _BK, (2 if _WIDE_N <= 4096 else 3), 4
         _gemv_kernel[(triton.cdiv(n, bn),)](
             x2,
             weight,
@@ -96,8 +105,8 @@ def sm12x_bf16_gemv(
             HAS_BIAS=bias is not None,
             BN=bn,
             BK=bk,
-            MP=16,
-            num_warps=4,
+            MP=mp,
+            num_warps=warps,
             num_stages=stages,
         )
     return out.view(*lead, n)
@@ -106,6 +115,7 @@ def sm12x_bf16_gemv(
 def use_sm12x_bf16_gemv(
     x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None
 ) -> bool:
+    max_m = MAX_M_WIDE if (weight.ndim == 2 and weight.shape[0] >= _WIDE_N) else MAX_M
     return (
         x.is_cuda
         and weight.device == x.device
@@ -114,7 +124,7 @@ def use_sm12x_bf16_gemv(
         and weight.ndim == 2
         and x.shape[-1] == weight.shape[1]
         and x.stride(-1) == weight.stride(-1) == 1
-        and 0 < x.numel() // x.shape[-1] <= MAX_M
+        and 0 < x.numel() // x.shape[-1] <= max_m
         and (
             bias is None
             or (
