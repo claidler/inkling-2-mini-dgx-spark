@@ -8,7 +8,13 @@ This repository is licensed under the Apache License 2.0 (`LICENSE`).
 
 - `overlay/eagle3_utils.py` (`patches/v1_worker_gpu_spec_decode_eagle_eagle3_utils.py.diff`): **modified**. Preserves Inkling-2-Mini's 0-indexed layer-visit `target_layer_ids` (`[5, 23, 41, 48]`) instead of applying DFlash's `+1` shift.
 - `overlay/moe_sm120.py`: **modified**. Adds native Blackwell MXFP8 block-scaled MMA (`tl.dot_scaled(..., "e4m3")`) for layers 20–23 (`INKLING2_MXFP8_NATIVE`).
-- `overlay/attention.py`, `overlay/loop.py`, `overlay/default_model_state.py`: **modified**. Adds lossless visit-47 K/V-only fast path on intermediate prefill chunks strictly before DFlash2's sliding window (`INKLING2_TRIM_LAST_VISIT`), inspired by [MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) (Apache-2.0, patch `0020` P1(b)).
+- `overlay/attention.py`, `overlay/attention_sm90.py`: **modified**. Adds lossless visit-47 K/V-only fast path (`INKLING2_TRIM_LAST_VISIT`, inspired by [MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) Apache-2.0 patch `0020` P1(b)), plus bit-identical fused prefill `gate_sink` epilogue (`INKLING2_FUSED_GATE_SINK`) and lossless far-block attention loop adapted from [Alssndr0/inkling-2-mini-dgx-spark](https://github.com/Alssndr0/inkling-2-mini-dgx-spark) (Apache-2.0).
+- `overlay/ops_attention.py`: **modified**. Overlaps partial-output loads with LSE loads in `_rel_decode_combine_kernel` (`INKLING2_SPLIT_COMBINE`, bit-identical), adapted from [platform-q-ai/inkling-mini-5090](https://github.com/platform-q-ai/inkling-mini-5090) (Apache-2.0, patch `14_split_combine_loads.py`).
+- `overlay/loop.py`, `overlay/ops_loop.py`, `overlay/sconv.py`, `overlay/default_model_state.py`: **modified**. Adds lossless visit-47 prefill trim (`INKLING2_TRIM_LAST_VISIT`), plus fused 2-kernel prefill loop message controller (`INKLING2_LOOP_FUSE_MIN`) and deterministic split-K small-batch matmuls (`INKLING2_LOOP_SPLITK`) for loop-controller down projections and K/V dynamic conv taps, adapted from [Alssndr0/inkling-2-mini-dgx-spark](https://github.com/Alssndr0/inkling-2-mini-dgx-spark) (Apache-2.0).
+
+## hashd1ve/inkling-2-mini-2x-dgx-spark
+
+- `overlay/sxuff/gemv.py`: incorporates lossless 12-bit BF16 weight packing (`pack12` and `_gemv12_kernel`, `INKLING2_GEMV12`) from [hashd1ve/inkling-2-mini-2x-dgx-spark](https://github.com/hashd1ve/inkling-2-mini-2x-dgx-spark) (Apache-2.0, `patch/gemv12/gemv.py`), merged with `sxuff`'s SM12x tile table and extended to `M <= 32` (`MP=32`) with CUDA-graph capture safety guards.
 
 ## sxuff/inkling-2-mini-spark
 

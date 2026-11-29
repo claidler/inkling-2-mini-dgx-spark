@@ -608,7 +608,20 @@ class Inkling2Attention(nn.Module, AttentionLayerBase):
                 decode_splits,
                 num_decodes,
             )
-        if num_decode_tokens < num_tokens:
+        if num_decode_tokens < num_tokens and md is not None and _fused_gate_sink_enabled():
+            # Bit-identical fused prefill attention + gate_sink epilogue
+            # (adapted from Alssndr0/inkling-2-mini-dgx-spark, Apache-2.0).
+            self._prefill_gated(
+                md,
+                kv_cache,
+                clipped_q[num_decode_tokens:],
+                rel_logits[num_decode_tokens:],
+                gate[num_decode_tokens:],
+                sinks[num_decode_tokens:],
+                output[num_decode_tokens:],
+                num_decodes,
+            )
+        elif num_decode_tokens < num_tokens:
             out = q.new_empty(
                 (num_tokens - num_decode_tokens, self.num_heads, self.head_dim),
                 dtype=torch.float32,
@@ -765,3 +778,50 @@ class Inkling2Attention(nn.Module, AttentionLayerBase):
         )
         out[nt:].zero_()
         lse[:, nt:].zero_()
+
+    def _prefill_gated(
+        self,
+        md: FlashAttentionMetadata,
+        kv_cache: torch.Tensor,
+        q: torch.Tensor,
+        rel_logits: torch.Tensor,
+        gate: torch.Tensor,
+        sinks: torch.Tensor,
+        result: torch.Tensor,
+        num_decodes: int,
+    ) -> None:
+        """SM12x prefill attention with bit-identical fused gate_sink epilogue."""
+        from .ops.attention_sm90 import MODE_GATED_EXACT
+
+        num_decode_tokens = md.num_decode_tokens if num_decodes else 0
+        nt = md.num_actual_tokens - num_decode_tokens
+        cu_seqlens_q = md.query_start_loc[num_decodes:]
+        if num_decodes:
+            cu_seqlens_q = cu_seqlens_q - num_decode_tokens
+        key_cache, value_cache = self._split_kv_cache(kv_cache)
+        rel_attention(
+            q[:nt],
+            key_cache,
+            value_cache,
+            result,
+            None,
+            rel_logits,
+            gate,
+            sinks,
+            block_table=md.block_table[num_decodes:],
+            cache_seqlens=md.seq_lens[num_decodes:],
+            cu_seqlens_q=cu_seqlens_q,
+            max_query_len=md.max_query_len,
+            softmax_scale=self.scaling,
+            window=self.sliding_window if self.is_local else 0,
+            num_splits=1,
+            mode=MODE_GATED_EXACT,
+        )
+        result[nt:].zero_()
+
+
+def _fused_gate_sink_enabled() -> bool:
+    """Bit-identical fused prefill gate_sink epilogue on SM12x."""
+    import os
+
+    return os.environ.get("INKLING2_FUSED_GATE_SINK", "1") != "0" and not use_sm100_kernels()

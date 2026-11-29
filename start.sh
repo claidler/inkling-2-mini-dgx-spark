@@ -34,7 +34,9 @@
 #   KV_CACHE_DTYPE=auto|fp8   DRAFT_KV_DTYPE=bfloat16   DRAFT_SAMPLE_METHOD=probabilistic
 #   DFLASH2_HEAD_QUANT=nvfp4       DFLASH2_BODY_QUANT=hybrid  (off|int8|int4_g64|int4_g128|nvfp4|hybrid)
 #   DFLASH2_SKIP_EXPIRED_CTX=1     DFLASH2_FUSED_OPS=1        INKLING2_GEMV_TILE=1
-#   INKLING2_GEMV_WIDE_M32=1       INKLING2_MXFP8_NATIVE=1    INKLING2_TRIM_LAST_VISIT=1
+#   INKLING2_GEMV_WIDE_M32=1       INKLING2_GEMV12=1          INKLING2_MXFP8_NATIVE=1
+#   INKLING2_TRIM_LAST_VISIT=1     INKLING2_FUSED_GATE_SINK=1 INKLING2_SPLIT_COMBINE=1
+#   INKLING2_LOOP_FUSE_MIN=1024    INKLING2_LOOP_SPLITK=1
 #   INKLING2_DRAFT_QUANT=int8      INKLING2_DRAFT_QUANT_LAYERS=1
 #   SAFETENSORS_LOAD=eager         HF_OFFLINE=auto|1|0       RESTART=unless-stopped
 set -euo pipefail
@@ -58,8 +60,13 @@ DFLASH2_SKIP_EXPIRED_CTX="${DFLASH2_SKIP_EXPIRED_CTX:-1}"
 DFLASH2_FUSED_OPS="${DFLASH2_FUSED_OPS:-1}"
 INKLING2_GEMV_TILE="${INKLING2_GEMV_TILE:-1}"
 INKLING2_GEMV_WIDE_M32="${INKLING2_GEMV_WIDE_M32:-1}"
+INKLING2_GEMV12="${INKLING2_GEMV12:-1}"
 INKLING2_MXFP8_NATIVE="${INKLING2_MXFP8_NATIVE:-1}"
 INKLING2_TRIM_LAST_VISIT="${INKLING2_TRIM_LAST_VISIT:-1}"
+INKLING2_FUSED_GATE_SINK="${INKLING2_FUSED_GATE_SINK:-1}"
+INKLING2_SPLIT_COMBINE="${INKLING2_SPLIT_COMBINE:-1}"
+INKLING2_LOOP_FUSE_MIN="${INKLING2_LOOP_FUSE_MIN:-1024}"
+INKLING2_LOOP_SPLITK="${INKLING2_LOOP_SPLITK:-1}"
 INKLING2_DRAFT_QUANT="${INKLING2_DRAFT_QUANT:-int8}"
 INKLING2_DRAFT_QUANT_LAYERS="${INKLING2_DRAFT_QUANT_LAYERS:-1}"
 SAFETENSORS_LOAD="${SAFETENSORS_LOAD:-eager}"
@@ -195,7 +202,11 @@ start_head() {
             -v "$OVERLAY_DIR/eagle3_utils.py:$VL/v1/worker/gpu/spec_decode/eagle/eagle3_utils.py:ro"
             -v "$OVERLAY_DIR/moe_sm120.py:$VL/models/inkling2/nvidia/ops/moe_sm120.py:ro"
             -v "$OVERLAY_DIR/attention.py:$VL/models/inkling2/nvidia/attention.py:ro"
+            -v "$OVERLAY_DIR/attention_sm90.py:$VL/models/inkling2/nvidia/ops/attention_sm90.py:ro"
+            -v "$OVERLAY_DIR/ops_attention.py:$VL/models/inkling2/nvidia/ops/attention.py:ro"
             -v "$OVERLAY_DIR/loop.py:$VL/models/inkling2/nvidia/loop.py:ro"
+            -v "$OVERLAY_DIR/ops_loop.py:$VL/models/inkling2/nvidia/ops/loop.py:ro"
+            -v "$OVERLAY_DIR/sconv.py:$VL/models/inkling2/nvidia/sconv.py:ro"
             -v "$OVERLAY_DIR/default_model_state.py:$VL/v1/worker/gpu/model_states/default.py:ro"
             -e "DFLASH2_HEAD_QUANT=$DFLASH2_HEAD_QUANT"
             -e "DFLASH2_BODY_QUANT=$DFLASH2_BODY_QUANT"
@@ -203,8 +214,13 @@ start_head() {
             -e "DFLASH2_FUSED_OPS=$DFLASH2_FUSED_OPS"
             -e "INKLING2_GEMV_TILE=$INKLING2_GEMV_TILE"
             -e "INKLING2_GEMV_WIDE_M32=$INKLING2_GEMV_WIDE_M32"
+            -e "INKLING2_GEMV12=$INKLING2_GEMV12"
             -e "INKLING2_MXFP8_NATIVE=$INKLING2_MXFP8_NATIVE"
             -e "INKLING2_TRIM_LAST_VISIT=$INKLING2_TRIM_LAST_VISIT"
+            -e "INKLING2_FUSED_GATE_SINK=$INKLING2_FUSED_GATE_SINK"
+            -e "INKLING2_SPLIT_COMBINE=$INKLING2_SPLIT_COMBINE"
+            -e "INKLING2_LOOP_FUSE_MIN=$INKLING2_LOOP_FUSE_MIN"
+            -e "INKLING2_LOOP_SPLITK=$INKLING2_LOOP_SPLITK"
         )
     else
         extra_args+=(
@@ -212,11 +228,22 @@ start_head() {
             -v "$OVERLAY_DIR/sxuff/gemv_q8.py:$VL/models/inkling2/nvidia/ops/gemv_q8.py:ro"
             -v "$OVERLAY_DIR/sxuff/dspark.py:$VL/models/inkling2/nvidia/dspark.py:ro"
             -v "$OVERLAY_DIR/moe_sm120.py:$VL/models/inkling2/nvidia/ops/moe_sm120.py:ro"
+            -v "$OVERLAY_DIR/attention.py:$VL/models/inkling2/nvidia/attention.py:ro"
+            -v "$OVERLAY_DIR/attention_sm90.py:$VL/models/inkling2/nvidia/ops/attention_sm90.py:ro"
+            -v "$OVERLAY_DIR/ops_attention.py:$VL/models/inkling2/nvidia/ops/attention.py:ro"
+            -v "$OVERLAY_DIR/loop.py:$VL/models/inkling2/nvidia/loop.py:ro"
+            -v "$OVERLAY_DIR/ops_loop.py:$VL/models/inkling2/nvidia/ops/loop.py:ro"
+            -v "$OVERLAY_DIR/sconv.py:$VL/models/inkling2/nvidia/sconv.py:ro"
             -e "INKLING2_DRAFT_QUANT=$INKLING2_DRAFT_QUANT"
             -e "INKLING2_DRAFT_QUANT_LAYERS=$INKLING2_DRAFT_QUANT_LAYERS"
             -e "INKLING2_GEMV_TILE=$INKLING2_GEMV_TILE"
             -e "INKLING2_GEMV_WIDE_M32=$INKLING2_GEMV_WIDE_M32"
+            -e "INKLING2_GEMV12=$INKLING2_GEMV12"
             -e "INKLING2_MXFP8_NATIVE=$INKLING2_MXFP8_NATIVE"
+            -e "INKLING2_FUSED_GATE_SINK=$INKLING2_FUSED_GATE_SINK"
+            -e "INKLING2_SPLIT_COMBINE=$INKLING2_SPLIT_COMBINE"
+            -e "INKLING2_LOOP_FUSE_MIN=$INKLING2_LOOP_FUSE_MIN"
+            -e "INKLING2_LOOP_SPLITK=$INKLING2_LOOP_SPLITK"
         )
     fi
 
@@ -268,7 +295,11 @@ start_worker() {
             -v \"${WORKER_DIR}/overlay/eagle3_utils.py:${VL}/v1/worker/gpu/spec_decode/eagle/eagle3_utils.py:ro\" \
             -v \"${WORKER_DIR}/overlay/moe_sm120.py:${VL}/models/inkling2/nvidia/ops/moe_sm120.py:ro\" \
             -v \"${WORKER_DIR}/overlay/attention.py:${VL}/models/inkling2/nvidia/attention.py:ro\" \
+            -v \"${WORKER_DIR}/overlay/attention_sm90.py:${VL}/models/inkling2/nvidia/ops/attention_sm90.py:ro\" \
+            -v \"${WORKER_DIR}/overlay/ops_attention.py:${VL}/models/inkling2/nvidia/ops/attention.py:ro\" \
             -v \"${WORKER_DIR}/overlay/loop.py:${VL}/models/inkling2/nvidia/loop.py:ro\" \
+            -v \"${WORKER_DIR}/overlay/ops_loop.py:${VL}/models/inkling2/nvidia/ops/loop.py:ro\" \
+            -v \"${WORKER_DIR}/overlay/sconv.py:${VL}/models/inkling2/nvidia/sconv.py:ro\" \
             -v \"${WORKER_DIR}/overlay/default_model_state.py:${VL}/v1/worker/gpu/model_states/default.py:ro\" \
             -e DFLASH2_HEAD_QUANT=${DFLASH2_HEAD_QUANT} \
             -e DFLASH2_BODY_QUANT=${DFLASH2_BODY_QUANT} \
@@ -276,18 +307,34 @@ start_worker() {
             -e DFLASH2_FUSED_OPS=${DFLASH2_FUSED_OPS} \
             -e INKLING2_GEMV_TILE=${INKLING2_GEMV_TILE} \
             -e INKLING2_GEMV_WIDE_M32=${INKLING2_GEMV_WIDE_M32} \
+            -e INKLING2_GEMV12=${INKLING2_GEMV12} \
             -e INKLING2_MXFP8_NATIVE=${INKLING2_MXFP8_NATIVE} \
-            -e INKLING2_TRIM_LAST_VISIT=${INKLING2_TRIM_LAST_VISIT}"
+            -e INKLING2_TRIM_LAST_VISIT=${INKLING2_TRIM_LAST_VISIT} \
+            -e INKLING2_FUSED_GATE_SINK=${INKLING2_FUSED_GATE_SINK} \
+            -e INKLING2_SPLIT_COMBINE=${INKLING2_SPLIT_COMBINE} \
+            -e INKLING2_LOOP_FUSE_MIN=${INKLING2_LOOP_FUSE_MIN} \
+            -e INKLING2_LOOP_SPLITK=${INKLING2_LOOP_SPLITK}"
     else
         remote_extra="-v \"${WORKER_DIR}/overlay/sxuff/gemv.py:${VL}/models/inkling2/nvidia/ops/gemv.py:ro\" \
             -v \"${WORKER_DIR}/overlay/sxuff/gemv_q8.py:${VL}/models/inkling2/nvidia/ops/gemv_q8.py:ro\" \
             -v \"${WORKER_DIR}/overlay/sxuff/dspark.py:${VL}/models/inkling2/nvidia/dspark.py:ro\" \
             -v \"${WORKER_DIR}/overlay/moe_sm120.py:${VL}/models/inkling2/nvidia/ops/moe_sm120.py:ro\" \
+            -v \"${WORKER_DIR}/overlay/attention.py:${VL}/models/inkling2/nvidia/attention.py:ro\" \
+            -v \"${WORKER_DIR}/overlay/attention_sm90.py:${VL}/models/inkling2/nvidia/ops/attention_sm90.py:ro\" \
+            -v \"${WORKER_DIR}/overlay/ops_attention.py:${VL}/models/inkling2/nvidia/ops/attention.py:ro\" \
+            -v \"${WORKER_DIR}/overlay/loop.py:${VL}/models/inkling2/nvidia/loop.py:ro\" \
+            -v \"${WORKER_DIR}/overlay/ops_loop.py:${VL}/models/inkling2/nvidia/ops/loop.py:ro\" \
+            -v \"${WORKER_DIR}/overlay/sconv.py:${VL}/models/inkling2/nvidia/sconv.py:ro\" \
             -e INKLING2_DRAFT_QUANT=${INKLING2_DRAFT_QUANT} \
             -e INKLING2_DRAFT_QUANT_LAYERS=${INKLING2_DRAFT_QUANT_LAYERS} \
             -e INKLING2_GEMV_TILE=${INKLING2_GEMV_TILE} \
             -e INKLING2_GEMV_WIDE_M32=${INKLING2_GEMV_WIDE_M32} \
-            -e INKLING2_MXFP8_NATIVE=${INKLING2_MXFP8_NATIVE}"
+            -e INKLING2_GEMV12=${INKLING2_GEMV12} \
+            -e INKLING2_MXFP8_NATIVE=${INKLING2_MXFP8_NATIVE} \
+            -e INKLING2_FUSED_GATE_SINK=${INKLING2_FUSED_GATE_SINK} \
+            -e INKLING2_SPLIT_COMBINE=${INKLING2_SPLIT_COMBINE} \
+            -e INKLING2_LOOP_FUSE_MIN=${INKLING2_LOOP_FUSE_MIN} \
+            -e INKLING2_LOOP_SPLITK=${INKLING2_LOOP_SPLITK}"
     fi
 
     local model_slug="models--${MODEL//\//--}"

@@ -26,10 +26,21 @@ from .model import (
     Inkling2ForConditionalGeneration,
     Inkling2Model,
 )
+import os as _os_loop
+
 from .ops.attn_res import attn_res
 from .ops.linear import linear_k_groups
-from .ops.loop import blend_rms_norm, pair_rms_norm
+from .ops.loop import (
+    SMALL_MM_MAX_ROWS,
+    blend_rms_norm,
+    controller_blend_fused,
+    pair_rms_norm,
+    small_mm_nt,
+)
 from .sconv import conv_metadata
+
+_CTL_FUSE_MIN = int(_os_loop.environ.get("INKLING2_LOOP_FUSE_MIN", "1024"))
+_LOOP_SPLITK = _os_loop.environ.get("INKLING2_LOOP_SPLITK", "1") != "0"
 
 LOOP_STREAMS = ("attn", "k", "v", "mlp")
 
@@ -120,8 +131,20 @@ class Inkling2LoopDecoderLayer(Inkling2DecoderLayer):
         """The `streams` controllers on fp32 `(S, T, D)` `dest` (may
         broadcast over streams) and `message`, each output RMS-normalized
         with its row of `norm_weight` `(S, D)`: bf16 `(S, T, D)`."""
+        if _CTL_FUSE_MIN > 0 and message.shape[1] >= _CTL_FUSE_MIN:
+            return controller_blend_fused(
+                dest,
+                message,
+                self.controller_down[streams],
+                self.controller_gain_forget[streams],
+                norm_weight,
+                norm_eps,
+            )
         pair = pair_rms_norm(dest, message)
-        hidden = torch.bmm(pair, self.controller_down[streams].transpose(1, 2))
+        if _LOOP_SPLITK and message.shape[1] <= SMALL_MM_MAX_ROWS and message.shape[0] > 1:
+            hidden = small_mm_nt(pair, self.controller_down[streams])
+        else:
+            hidden = torch.bmm(pair, self.controller_down[streams].transpose(1, 2))
         gain_forget = torch.bmm(
             hidden,
             self.controller_gain_forget[streams].transpose(1, 2),
